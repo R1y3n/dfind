@@ -23,7 +23,6 @@ jobs:
       - name: Extract DFIND_VERSION from source
         id: version
         run: |
-          # Single source of truth: include/dfind.h
           VERSION=$(grep '#define DFIND_VERSION' include/dfind.h | sed 's/.*"\(.*\)".*/\1/')
           if [ -z "$VERSION" ]; then
             echo "error: DFIND_VERSION not found in include/dfind.h" >&2
@@ -38,7 +37,6 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           TAG="${GIT_REF#refs/tags/}"
-          # Normalise: strip leading 'v' from both sides for comparison
           TAG_N="${TAG#v}"
           VER_N="${VERSION#v}"
           if [ "$TAG_N" != "$VER_N" ]; then
@@ -70,20 +68,19 @@ jobs:
           VERSION=${{ steps.version.outputs.version }}
           TAG="${GITHUB_REF#refs/tags/}"
           ASSET="dfind-${VERSION}-linux-x86_64"
+          NOTES="dfind $VERSION release.
 
-          # Create the release if it does not exist yet
+          See README.md for build and usage instructions.
+
+          Compiled from tag $TAG (DFIND_VERSION=$VERSION in include/dfind.h)."
+
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --title "dfind $VERSION" \
-              --notes "dfind $VERSION release.
-
-See README.md for build and usage instructions.
-
-Compiled from tag $TAG (DFIND_VERSION=$VERSION in include/dfind.h)." \
+              --notes "$NOTES" \
               --latest
           fi
 
-          # Upload (or replace) the binary asset
           gh release upload "$TAG" "$ASSET" --clobber
 
           echo "::notice::Release $TAG published with asset $ASSET"
