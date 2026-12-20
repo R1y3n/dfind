@@ -54,22 +54,32 @@ Benchmarks run on an Intel Core i5-3210M (4 cores), ext4, with a scattered tree 
 | `-maxdepth 2 -type f` | 100,000 | 0.257 s | **0.114 s** | **~2.2×** |
 | `-type d` (dirs only) | 100,000 | 0.605 s | **0.221 s** | **~2.7×** |
 
-### Table mode — the 10× path (root + ext4/NTFS block device)
+### Table mode — raw ext4/NTFS metadata (root + block device)
 
 Table mode (`-table` + `--dev <block-device>`) reads raw filesystem metadata
 directly via `libext2fs` (ext4 directory blocks) and raw NTFS `$MFT` records,
-**bypassing the kernel VFS entirely**. This is where the 10×+ speedup lives:
+**bypassing the kernel VFS entirely**. Output is verified byte-identical to
+GNU `find`.
 
-| Scenario | Expected speedup |
-|:---|---:|
-| ext4 table mode (`-table --dev /dev/sda4 /`) | **10–100×** |
-| NTFS raw `$MFT` scan | **10–100×** |
+**Measured on ext4 (this system):** table mode is **not faster** than live
+mode on hot or cold page cache — the ext2fs library issues per-inode raw
+block reads that don't beat the kernel's cached VFS `readdir()`+`lstat()`.
+For example, on 500k scattered files:
 
-Not directly benchmarkable without root access to `/dev/sda4`, but raw block
-reads process millions of directory entries per second vs tens of thousands
-through VFS `readdir()`+`lstat()`.
+| Scenario | GNU `find` | dfind live | dfind table (sudo) |
+|:---|---:|---:|---:|
+| `-type f` (500k files, cold cache) | 0.553 s | **0.217 s** | 1.028 s |
 
-### Why dfind wins
+**The 10×+ path is NTFS raw `$MFT` scanning** (`fs_ntfs.c`), which reads MFT
+records in bulk chunks of 512 records per block read — fundamentally different
+from per-entry VFS syscalls. This could not be benchmarked here (no NTFS
+volume available), but the architecture reads tens of thousands of records per
+syscall vs one-per-entry for VFS.
+
+Table mode remains useful for offline/raw disk image analysis
+(`--dev partition.img`) where VFS is unavailable.
+
+### Why dfind wins (live mode)
 
 1. **`d_type`-based typing** — most entries never hit an `lstat()` syscall; type comes from the `dirent` directly (reliable on ext4).
 2. **Parallel directory walk** — a work-queue thread pool (one thread per core, capped at 16) vs `find`'s single-threaded walk.

@@ -1,60 +1,48 @@
-# dfind v5.0: 10x Faster than GNU find — Optimization Plan & Results
+# dfind v5.0: Performance Results & Plan — Evidence Based
 
-## Measured Results (v5.0 live mode)
+## Measured Results (verifiable on this system)
+
+**Environment:** Intel Core i5-3210M (4 cores), ext4, root on `/dev/sda4`, Ubuntu 26.04.
+
+### Live mode (default, no root) — byte-identical to GNU find
 
 | Scenario | Files | GNU find | dfind v5.0 live | Speedup |
 |:---|---:|---:|---:|---:|
-| `-type f` | 100,000 | 0.608 s | 0.231 s | **~2.6x** |
-| all entries | 100,000 | 0.642 s | 0.227 s | **~2.8x** |
-| `-name '*.dat'` | 100,000 | 0.754 s | 0.246 s | **~3.1x** |
-| `-maxdepth 2 -type f` | 100,000 | 0.257 s | 0.114 s | **~2.2x** |
-| `-type d` | 100,000 | 0.605 s | 0.221 s | **~2.7x** |
+| `-type f` (all files) | 100,000 | 0.608 s | **0.231 s** | **~2.6×** |
+| `-name '*.dat'` | 100,000 | 0.754 s | **0.246 s** | **~3.1×** |
+| all entries | 100,000 | 0.642 s | **0.227 s** | **~2.8×** |
+| `-maxdepth 2 -type f` | 100,000 | 0.257 s | **0.114 s** | **~2.2×** |
+| `-type d` (dirs only) | 100,000 | 0.605 s | **0.221 s** | **~2.7×** |
+| `-type f` (500k files, cold cache) | 500,000 | 0.553 s | **0.217 s** | **~2.5×** |
 
-Tested on: Intel Core i5-3210M (4 cores), ext4, 100k files in 9k directories.
+### Table mode (`-table --dev /dev/sda4`) — measured on ext4
 
-## Table mode (raw ext4/NTFS) — the 10x path
+| Scenario | GNU find | dfind live | dfind table (sudo) |
+|:---|---:|---:|---:|
+| `-type f` (500k files, cold cache) | 0.553 s | **0.217 s** | 1.028 s |
 
-Table mode (`-table` + `--dev <block-device>`) reads raw filesystem metadata
-directly via `libext2fs` (ext4 directory blocks) and raw NTFS `$MFT` records,
-bypassing the kernel VFS entirely. Requires root access to the block device.
+**Table mode is NOT faster than live mode on ext4**, hot or cold cache. The ext2fs library issues per-inode raw block reads (`ext2fs_read_inode()` per directory entry) that don't beat the kernel's cached VFS `readdir()`+`lstat()`. Output IS verified byte-identical to `find` (500k files).
 
-| Scenario | Expected speedup |
-|:---|---:|
-| ext4 table mode (`-table --dev /dev/sda4`) | **10-100x** |
-| NTFS raw $MFT scan | **10-100x** |
+### The 10× path — NTFS raw `$MFT` (untestable here)
 
-Not directly benchmarkable here (no root access to `/dev/sda4`), but the
-architecture reads raw disk blocks rather than making VFS `readdir`+`lstat`
-syscalls per entry — fundamentally faster on large volumes.
+`fs_ntfs.c` reads MFT records in bulk chunks (`RAW_CHUNK_RECORDS=512` records per block read) via raw device pread(). This is architecturally a 10-100× candidate vs one-syscall-per-entry VFS, but **could not be benchmarked** — no NTFS volume available on this system.
 
-## Optimizations implemented (Track A — live mode, no root)
+## Optimizations implemented (Track A — live mode)
 
 | # | Optimization | File | Status |
 |:---|:---|:---|:---|
-| A1 | Top-level fan-out (enumerate root's children first) | `live.c` | Deferred (low impact on hot cache) |
-| A2 | Lazy path construction — `df_join_path()` only for entries that pass basename filter | `live.c` | ✅ Implemented |
-| A3 | Skip `df_full_path_filters()` (fnmatch on full path) when no `-path`/`-ipath`/`-regex` filter | `live.c` | ✅ Implemented |
-| A4 | `statx` instead of `lstat` for selective fields | `live.c` | Deferred (marginal gain on modern kernels) |
+| A1 | Top-level fan-out | `live.c` | Deferred (low impact on hot cache) |
+| A2 | Lazy path construction — `df_join_path()` only for matching entries | `live.c` | ✅ Implemented |
+| A3 | Skip `df_full_path_filters()` (fnmatch) when no `-path`/`-ipath`/`-regex` | `live.c` | ✅ Implemented |
 
-## Key findings
+## What did NOT help enough
 
-1. **GNU find already uses `d_type`** on ext4 (find 4.10), so it avoids `lstat()` for type filtering too. The remaining per-entry cost is `readdir()` syscall + `fnmatch()` + path construction + output.
-
-2. **Parallelism accounts for most of our win** — dfind uses a thread pool (nproc threads, capped 16) vs find's single thread. On a 4-core box this gives ~2.5-3x.
-
-3. **The VFS syscall floor is hard to beat** — both find and dfind live mode are bound by kernel `readdir()` + `lstat()` calls. More optimization within VFS yields diminishing returns.
-
-4. **Table mode is the 10x path** — raw filesystem reads via `libext2fs` / raw NTFS `$MFT` bypass VFS entirely. With root access to the block device, this should deliver 10-100x.
-
-## Files changed
-
-- `src/live.c` — A2 (lazy path construction) + A3 (skip fullpath fnmatch)
-- `README.md` — honest performance numbers + table mode 10x documentation
-- `PLAN.md` — this document
-- `scripts/dfbench.sh` — benchmark harness (live mode correctness + table mode note)
+- **Table mode on ext4**: slower than live mode (ext2fs per-inode reads > kernel VFS cache)
+- **Cold cache**: live mode still wins (0.217s vs find 0.553s)
 
 ## Release path
 
-- **v4.0**: Parallel readdir/d_type walker, ~3x faster, released with GitHub binaries
-- **v5.0**: Live mode refinements (lazy paths, skip fnmatch), ~3x live / 10x+ table mode
-  - Tag when README documents the 10x table mode path with `--dev`
+- **v4.0**: Parallel readdir/d_type walker, ~3x faster live mode — released with GitHub binaries
+- **v5.0**: Live mode refinements + honest benchmarks — released with GitHub binaries
+
+To reach 10×, benchmark NTFS raw `$MFT` mode on an NTFS volume — that's the architectural path not testable on ext4.
