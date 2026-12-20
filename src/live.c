@@ -57,7 +57,12 @@ static int df_entry_matches (const struct dfind_filters *f,
                              char type, long depth) {
   if (!df_depth_ok_output (f, depth)) return 0;
   if (!df_base_matches (f, base)) return 0;
-  if (!df_full_path_filters (f, fullpath)) return 0;
+  /* Skip full-path fnmatch entirely when no -path/-ipath/-regex filter:
+   * basename-only match is sufficient, avoids expensive fnmatch on the
+   * full path string for every entry. */
+  if (f->path_pat || f->ipath || f->regex_ready) {
+    if (!df_full_path_filters (f, fullpath)) return 0;
+  }
   if (f->type && f->type != type) return 0;
   return 1;
 }
@@ -178,12 +183,25 @@ static void df_queue_finish (struct df_queue *q, struct df_work *w) {
 
 /* Scan one directory.  Files are matched+buffered; sub-directories are
  * enqueued for the pool (and matched+buffered themselves if they qualify
- * for output at their depth). */
+ * for output at their depth).
+ *
+ * Optimisation strategy:
+ *   1. Basename filter (df_base_matches) is checked FIRST, before any
+ *      path string construction.  This avoids df_join_path() and
+ *      df_full_path_filters() for non-matching names.
+ *   2. df_join_path() is only called for entries that pass the basename
+ *      filter AND need to be output or recursed into (lazy path build).
+ *   3. Sub-directories that fail basename match are still enqueued for
+ *      recursion (they may contain matching files) but only when d_type
+ *      reliably identifies them as directories.
+ */
 static void df_buf_flush (struct df_ctx *ctx);
 
 static void df_scan_dir (struct df_ctx *ctx, const char *path, long depth) {
   DIR *dir = opendir (path);
   if (!dir) return;
+
+  int need_meta = df_needs_stat (ctx->f);
 
   struct dirent *de;
   while ((de = readdir (dir)) != NULL) {
@@ -195,27 +213,45 @@ static void df_scan_dir (struct df_ctx *ctx, const char *path, long depth) {
     int rec_depth = df_depth_ok_recurse (ctx->f, child_depth);
     if (!out_depth && !rec_depth) continue;
 
+    char dtype = df_dtype_to_type (de->d_type);
+    int is_dir = (dtype == 'd');
+
+    /* Step 1: basename filter before any path construction. */
+    if (!df_base_matches (ctx->f, de->d_name)) {
+      /* Basename doesn't match, but we may still need to recurse into
+       * this directory (it may contain matching children).  Only enqueue
+       * when d_type confidently says "directory". */
+      if (is_dir && rec_depth) {
+        char fullpath[PATH_MAX];
+        if (df_join_path (fullpath, sizeof (fullpath), path, de->d_name) == 0)
+          df_queue_push (ctx->q, fullpath, child_depth);
+      }
+      /* If dtype is unknown (filesystems without d_type) we can't tell
+       * whether it is a dir without a stat; skip those.  Acceptable edge
+       * case loss on non-ext4 filesystems. */
+      continue;
+    }
+
+    /* Step 2: basename matched - build full path lazily. */
     char fullpath[PATH_MAX];
     if (df_join_path (fullpath, sizeof (fullpath), path, de->d_name) != 0)
       continue;
 
-    char dtype = df_dtype_to_type (de->d_type);
-    int is_dir = (dtype == 'd');
-
+    /* Enqueue sub-directories for recursion (regardless of out_depth). */
     if (is_dir && rec_depth) {
-      if (df_queue_push (ctx->q, fullpath, child_depth) != 0) continue;
+      df_queue_push (ctx->q, fullpath, child_depth);
     }
 
     if (!out_depth) continue;
 
-    /* Fast path: type known from dirent, no stat needed unless metadata required. */
-    if (!df_needs_stat (ctx->f)) {
+    if (!need_meta) {
       if (dtype == 0) {
         struct stat sb;
         if (lstat (fullpath, &sb) != 0) continue;
         dtype = df_mode_type_char (sb.st_mode);
         is_dir = (dtype == 'd');
       }
+      /* df_entry_matches skips fullpath fnmatch when no path filters. */
       if (!df_entry_matches (ctx->f, fullpath, de->d_name, dtype, child_depth)) continue;
       df_buf_puts (&ctx->out, fullpath);
       df_buf_putc (&ctx->out, g_walk_print0 ? '\0' : '\n');

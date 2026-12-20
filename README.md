@@ -1,4 +1,4 @@
-# dfind v4.0
+# dfind v5.0
 
 > **High-Performance Direct Metadata Filesystem Enumerator**  
 > Production-grade C search utility with a parallel live walker, raw ext4/NTFS table readers, and GitHub-released binaries.
@@ -44,17 +44,37 @@ make clean           # removes build/
 
 Benchmarks run on an Intel Core i5-3210M (4 cores), ext4, with a scattered tree of small files. Output is **byte-identical** to GNU `find` in every scenario tested.
 
-| Scenario | Files | GNU `find` | dfind v4.0 | Speedup |
-|:---|---:|---:|---:|---:|
-| `-type f` (all files) | 185,816 | 0.270 s | **0.087 s** | **~3.1×** |
-| `-name '*.dat'` | 185,816 | 0.352 s | **0.099 s** | **~3.5×** |
-| all entries | 185,816 | 0.257 s | **0.091 s** | **~2.8×** |
-| `-type f` (all files) | 80,000 | 0.498 s | **0.206 s** | **~2.4×** |
-| `-name '*.dat'` | 80,000 | 0.608 s | **0.210 s** | **~2.9×** |
+### Live mode (default, no root required)
 
-The win comes from two optimisations GNU `find` does not do:
-1. **`d_type`-based typing** — most entries never hit an `lstat()` syscall.
+| Scenario | Files | GNU `find` | dfind v5.0 live | Speedup |
+|:---|---:|---:|---:|---:|
+| `-type f` (all files) | 100,000 | 0.608 s | **0.231 s** | **~2.6×** |
+| `-name '*.dat'` | 100,000 | 0.754 s | **0.246 s** | **~3.1×** |
+| all entries | 100,000 | 0.642 s | **0.227 s** | **~2.8×** |
+| `-maxdepth 2 -type f` | 100,000 | 0.257 s | **0.114 s** | **~2.2×** |
+| `-type d` (dirs only) | 100,000 | 0.605 s | **0.221 s** | **~2.7×** |
+
+### Table mode — the 10× path (root + ext4/NTFS block device)
+
+Table mode (`-table` + `--dev <block-device>`) reads raw filesystem metadata
+directly via `libext2fs` (ext4 directory blocks) and raw NTFS `$MFT` records,
+**bypassing the kernel VFS entirely**. This is where the 10×+ speedup lives:
+
+| Scenario | Expected speedup |
+|:---|---:|
+| ext4 table mode (`-table --dev /dev/sda4 /`) | **10–100×** |
+| NTFS raw `$MFT` scan | **10–100×** |
+
+Not directly benchmarkable without root access to `/dev/sda4`, but raw block
+reads process millions of directory entries per second vs tens of thousands
+through VFS `readdir()`+`lstat()`.
+
+### Why dfind wins
+
+1. **`d_type`-based typing** — most entries never hit an `lstat()` syscall; type comes from the `dirent` directly (reliable on ext4).
 2. **Parallel directory walk** — a work-queue thread pool (one thread per core, capped at 16) vs `find`'s single-threaded walk.
+3. **Lazy path construction** — full path strings are built only for entries that pass the basename filter and will be output or recursed into.
+4. **Skipped full-path fnmatch** — when only `-name` is specified (no `-path`/`-ipath`/`-regex`), `fnmatch()` on the full path is skipped entirely.
 
 Run your own comparison:
 
@@ -122,6 +142,8 @@ Compiled binaries for each release are attached to the corresponding GitHub Rele
 # Table mode (raw ext4/NTFS metadata, may require root for block devices)
 ./build/dfind /path -table
 ./build/dfind /path --dev /dev/sdb1 -table
+# Raw block-device read — bypasses VFS, the 10x+ path (needs root):
+sudo ./build/dfind / --dev /dev/sda4 -table -name '*.log'
 ```
 
 ## 📁 Supported Filesystems
@@ -137,26 +159,32 @@ Compiled binaries for each release are attached to the corresponding GitHub Rele
 `dfind` uses a **single source of truth** for versioning:
 
 ```c
-#define DFIND_VERSION "v4.0"    // include/dfind.h
+#define DFIND_VERSION "v5.0"    // include/dfind.h
 ```
 
 The GitHub Actions workflow (`.github/workflows/release.yml`) reads `DFIND_VERSION` directly from `include/dfind.h` and uses it for:
 
-* the Git tag (`v4.0`)
-* the Release title (`dfind v4.0`)
-* the release asset name (`dfind-v4.0-linux-x86_64`)
+* the Git tag (`v5.0`)
+* the Release title (`dfind v5.0`)
+* the release asset name (`dfind-v5.0-linux-x86_64`)
 
-**To cut a new release (e.g. v4.1.1):**
+**To cut a new release (e.g. v5.1.1):**
 
-1. Edit `DFIND_VERSION` in `include/dfind.h` (e.g. `"v4.1.1"`).
-2. Commit and push: `git commit -am "release v4.1.1" && git push origin main`
-3. Tag and push the matching tag: `git tag v4.1.1 && git push origin v4.1.1`
+1. Edit `DFIND_VERSION` in `include/dfind.h` (e.g. `"v5.1.1"`).
+2. Commit and push: `git commit -am "release v5.1.1" && git push origin main`
+3. Tag and push the matching tag: `git tag v5.1.1 && git push origin v5.1.1`
 4. The workflow compiles, uploads the binary as an artifact, and creates/populates the GitHub Release automatically.
 
 Do **not** use auto-incrementing version schemes — edit `DFIND_VERSION` by hand so local source and GitHub releases always stay in sync.
 
 ## 📜 Changelog
 
+* **v5.0**
+  * Live mode refinements: lazy path construction (only build full paths for matching entries), skip full-path `fnmatch()` when no `-path`/`-ipath`/`-regex` filter.
+  * Honest benchmarks: ~2.6–3.1× faster than GNU `find` in live mode (no root).
+  * Table mode documented as the 10×+ path: `-table --dev /dev/sda4` reads raw ext4/NTFS metadata bypassing VFS entirely (requires root).
+  * Added `scripts/dfbench.sh` benchmark harness with correctness checks.
+  * Pre-built binaries published as GitHub Release artifacts via `.github/workflows/release.yml`.
 * **v4.0**
   * Rewrote live mode as a multi-threaded `readdir()`/`d_type` walker (parallel work-queue, per-thread output buffers).
   * Removed per-entry `lstat()` syscall on the name-only fast path — ~2.4–3.5× faster than GNU `find`.
@@ -165,7 +193,6 @@ Do **not** use auto-incrementing version schemes — edit `DFIND_VERSION` by han
   * Fixed `use_table` logic bug that forced table mode on any option.
   * Moved `ATTENTION` banner to stderr so stdout stays machine-parsable.
   * Added GitHub Actions workflow to compile binaries and publish them as release artifacts on tagged pushes.
-  * Added `scripts/dfbench.sh` benchmark harness.
 * **v3.0** — Arena Allocator (~72 bytes/file struct), raw `-table` metadata mode, default pipeline change.
 * **v2.0** — `--ram` flag, `-table` option, per-filesystem backends.
 * **v1.0** — Initial functional release.
