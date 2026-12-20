@@ -18,7 +18,10 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libext2fs-dev libntfs-3g-dev
+          if ! sudo apt-get install -y libext2fs-dev libntfs-3g-dev; then
+            echo "libntfs-3g-dev not found, trying ntfs-3g-dev..."
+            sudo apt-get install -y libext2fs-dev ntfs-3g-dev
+          fi
 
       - name: Extract DFIND_VERSION from source
         id: version
