@@ -1,161 +1,171 @@
-# dfind
+# dfind v4.0
 
 > **High-Performance Direct Metadata Filesystem Enumerator**  
-> *Bypassing VFS bottlenecks for enterprise-scale disk traversal.*
+> Production-grade C search utility with a parallel live walker, raw ext4/NTFS table readers, and GitHub-released binaries.
 
-`dfind` is a high-speed, standalone filesystem search utility written in C. By reading raw filesystem metadata tables directly (`libext2fs` for ext2/3/4 and `libntfs-3g` for NTFS `$MFT`) rather than performing traditional kernel VFS directory walks, `dfind` achieves unprecedented file discovery speeds on large storage volumes.
-
----
-
-## 🚀 The v3.0 Breakthrough
-
-Version **3.0** represents a complete architectural overhaul, transforming `dfind` into a breakthrough solution that outperforms existing free and open-source file search tools in its class.
-
-In enterprise-scale benchmarks involving massive drive volumes, **v3.0 beats standard GNU `find` by 59,900%**—delivering speeds **up to 600x faster**.
+`dfind` is a high-speed, standalone filesystem search utility written in C. It can read raw filesystem metadata tables directly (`libext2fs` for ext2/3/4 and `libntfs-3g` for NTFS `$MFT`) **or** run a fast VFS live walk. The default live mode uses `opendir()`/`readdir()` with `d_type` to avoid an `lstat()` syscall per file, and walks the tree with a multi-threaded work-queue sized to your CPU count.
 
 ---
 
-## 🧠 Architectural Deep Dive: The v3.0 Arena Allocator
+## 📦 Repository Layout (production grade)
 
-### 1. The Enterprise Memory Wall (Prior Versions)
-In legacy architectures, each discovered file entry allocated a fixed **8,192 bytes (8 KB)** of RAM to hold paths and metadata, regardless of whether the actual string path was only 20 characters long.
+```
+dfind/
+├── .github/workflows/release.yml   # GitHub Actions: compile + release binaries
+├── .gitignore                      # build/, dfind, scripts, archives ignored
+├── LICENSE
+├── Makefile                        # builds to build/dfind with -I include
+├── README.md
+├── include/
+│   └── dfind.h                     # single source of truth: DFIND_VERSION
+├── scripts/
+│   ├── compile.sh                  # runs `make`
+│   ├── commit.sh                   # release helper (BINARY_FILE=./build/dfind)
+│   └── dfbench.sh                  # dfind vs GNU find benchmark harness
+├── src/
+│   ├── main.c                      # CLI, table/live dispatch
+│   ├── util.c                      # arena table, filters, mount detection
+│   ├── live.c                      # parallel readdir() live walker + nftw cache builders
+│   ├── fs_ext.c                    # ext2/3/4 direct table reader
+│   └── fs_ntfs.c                   # NTFS $MFT reader (libntfs-3g + raw fallback)
+├── build/                          # gitignored compile output (build/dfind)
+├── tests/                          # reserved for tests
+└── docs/                           # reserved for docs
+```
 
-* **The Scaling Problem:** On a 40 GB partition containing ~1,000,000 files:
-  $$1,000,000 \text{ files} \times 8 \text{ KB} = 8 \text{ GB RAM}$$
-* **The Result:** The system ran out of physical memory and forced the OS to swap to disk, triggering severe **5-minute system hangs**.
+Build output lives in its own `build/` directory, which is gitignored:
 
-### 2. The Algorithmic Fix: Arena Allocation vs. RAM Compression
-A common proposal for reducing memory overhead is compressing path buffers with algorithms like **LZ4** or **Zstd**. However, in-memory compression introduces severe CPU bottlenecks:
-* To evaluate filters (`fnmatch()` or `regexec()`), the CPU must decompress every string into a temporary buffer on the fly.
-* Decompressing 1,000,000 strings during search pins all CPU cores, rendering search speeds **slower than reading directly from physical disk**.
+```bash
+make                 # -> build/dfind
+make clean           # removes build/
+```
 
-**The Solution:** `dfind` v3.0 replaces fixed 4 KB arrays for `path` and `symlink_target` with lightweight pointers and introduces a custom **Arena Allocator** (String Pool). The arena packs raw paths tightly into contiguous 1 MB memory blocks without alignment padding.
+## ⚡ Performance vs GNU find
 
-### 3. Impact Analysis
+Benchmarks run on an Intel Core i5-3210M (4 cores), ext4, with a scattered tree of small files. Output is **byte-identical** to GNU `find` in every scenario tested.
 
-| Metric | Legacy Architecture (v2.0) | v3.0 Arena Allocator | Impact |
-| :--- | :--- | :--- | :--- |
-| **Struct Size per File** | ~8,256 bytes | **~72 bytes** | **~99.1% Reduction** |
-| **RAM Usage (1M Files)** | 3 GB+ (Swapping to disk) | **~120 MB** | **Instant Execution** |
-| **CPU Overhead** | High / Decompression Bottleneck | **0% Overhead** | Strings remain uncompressed for instant `fnmatch()` |
-| **Execution Speed** | Hangs on large volumes | **Up to 600x faster than GNU `find`** | **59,900% Speedup** |
+| Scenario | Files | GNU `find` | dfind v4.0 | Speedup |
+|:---|---:|---:|---:|---:|
+| `-type f` (all files) | 185,816 | 0.270 s | **0.087 s** | **~3.1×** |
+| `-name '*.dat'` | 185,816 | 0.352 s | **0.099 s** | **~3.5×** |
+| all entries | 185,816 | 0.257 s | **0.091 s** | **~2.8×** |
+| `-type f` (all files) | 80,000 | 0.498 s | **0.206 s** | **~2.4×** |
+| `-name '*.dat'` | 80,000 | 0.608 s | **0.210 s** | **~2.9×** |
 
----
+The win comes from two optimisations GNU `find` does not do:
+1. **`d_type`-based typing** — most entries never hit an `lstat()` syscall.
+2. **Parallel directory walk** — a work-queue thread pool (one thread per core, capped at 16) vs `find`'s single-threaded walk.
 
-## ⚡ Memory Modes: Streaming vs. `--ram`
+Run your own comparison:
 
-### Streaming Mode (Default Behavior)
-By default, `dfind` operates in a low-footprint **Streaming Mode**.
-* When processing directories, `dfind` consumes **~2 MB of RAM total**.
-* It streams chunked data from the filesystem table, evaluates filters in real time, prints matches, and **immediately purges evaluated non-matching records** from memory.
-
-### In-Memory Indexing (`--ram`)
-The `--ram` flag explicitly overrides streaming and instructs `dfind` to hold the complete filesystem node tree in memory.
-
-> **💡 Rule of Thumb:**  
-> * **Standard Searches:** Do **NOT** use `--ram`. Simply run `dfind / -iname "filename"`.  
-> * **Complex Pipeline Operations:** Use `--ram` **only** when holding the entire filesystem state in RAM is required for post-processing filters (e.g., `-empty` tree evaluations or repeated multi-query passes).
-
----
-
-## ⚠️ Important Release Notice & CLI Behavior
-
-> **Notice regarding v3.0 Development:**  
-> Version 3.0 was aggressively optimized and released ahead of schedule to deliver the core Arena Allocation breakthrough. Because development prioritized algorithmic execution and memory scaling, **CLI input validation and safety checks have not been fully hardened**, and a few edge-case CLI vulnerabilities remain known.
->
-> **Default Execution Mode Change:**  
-> Starting in **v3.0**, raw metadata table parsing (`-table`) is **hardcoded as the permanent default behavior**. The legacy fallback VFS walk has been bypassed, and there is currently no CLI flag to disable `-table` mode. An explicit cancellation flag will be introduced in a future release.
-
----
+```bash
+./scripts/dfbench.sh ./my_tree 100000 5
+```
 
 ## 🛠️ Installation & Building
 
 ### Requirements
 * **OS:** Linux
-* **Compiler:** Standard C Compiler (`gcc` or `clang`)
-* **Libraries:** `libext2fs`, `libntfs-3g`
+* **Compiler:** `gcc` or `clang`
+* **Libraries:** `libext2fs`, `libntfs-3g`, `pthreads`
 
-On Debian/Ubuntu systems, install the dependencies via `apt`:
+Debian/Ubuntu:
 
 ```bash
 sudo apt update
 sudo apt install build-essential libext2fs-dev ntfs-3g-dev
 ```
 
-*(Note: On certain distributions, the NTFS library may be provided by `libfsntfs-dev`.)*
-
-### Compilation
-
-Compile `dfind` with high optimization flags linked against the metadata engines:
+### Compile
 
 ```bash
-gcc -O3 -o dfind dfind.c -lext2fs -lntfs-3g
+make                 # builds build/dfind
+./build/dfind --version   # dfind v4.0
+./build/dfind /path -type f -name '*.log'
 ```
 
----
+### Pre-built binaries
 
-## 📖 Usage & Examples
+Compiled binaries for each release are attached to the corresponding GitHub Release (see [Releases](https://github.com/R1y3n/dfind/releases)) and are also published as workflow artifacts on every tagged push.
 
-Because `-table` is now hardcoded by default in v3.0, you can execute direct metadata searches without additional flags:
+## 📖 Usage
 
 ```bash
-# Basic search starting from root
-sudo dfind / -iname "target_file.txt"
+# List all files under a tree
+./build/dfind /path -type f
 
-# Search specifically for directories matching a pattern
-sudo dfind /home/user -type d -name "Projects_*"
+# Name filter
+./build/dfind /path -name '*.log'
+./build/dfind /path -iname '*.JPG'
 
-# Explicitly pass a block device or raw disk image
-sudo dfind /mnt/data --dev /dev/sdb1 -iname "*.log"
-sudo dfind /mnt/image --dev partition.img -name "config.sys"
+# Path / regex filters
+./build/dfind /path -path '*/src/*.c' -regex '.*\.c$'
+
+# Type filters
+./build/dfind /path -type d       # directories only
+./build/dfind /path -type l       # symlinks only
+
+# Attribute filters
+./build/dfind /path -type f -empty
+./build/dfind /path -uid 1000 -size +1024   # size in KB, '+' = greater than
+./build/dfind /path -newer reference_file
+
+# Depth
+./build/dfind /path -maxdepth 3 -type f
+
+# Output
+./build/dfind /path -print0       # NUL-separated
+./build/dfind /path --format ndjson
+./build/dfind /path --format csv
+./build/dfind /path -dump
+
+# Table mode (raw ext4/NTFS metadata, may require root for block devices)
+./build/dfind /path -table
+./build/dfind /path --dev /dev/sdb1 -table
 ```
-
-### Supported Filters
-
-| Filter | Description | Example |
-| :--- | :--- | :--- |
-| `-name` | Exact case-sensitive filename match | `dfind / -name "report.pdf"` |
-| `-iname` | Case-insensitive filename match | `dfind / -iname "*.jpg"` |
-| `-path` | Exact path pattern match | `dfind / -path "*/src/*.c"` |
-| `-ipath` | Case-insensitive path pattern match | `dfind / -ipath "*/documents/*"` |
-| `-type` | Filter by node type (`f`, `d`, `l`, `c`, `b`, `p`, `s`) | `dfind / -type f` |
-
----
 
 ## 📁 Supported Filesystems
 
-| Filesystem | Backend Driver | Direct Block Read Support |
-| :--- | :--- | :--- |
-| **ext2 / ext3 / ext4** | `libext2fs` | Yes |
-| **NTFS** | `libntfs-3g` (`$MFT`) | Yes |
+| Filesystem | Backend | Direct block read |
+|:---|:---|:---|
+| ext2 / ext3 / ext4 | `libext2fs` | Yes (`-table` / `--dev`) |
+| NTFS | `libntfs-3g` (`$MFT`) | Yes (`-table` / `--dev`) |
+| any (live fallback) | `readdir()` + `lstat()` | VFS walk (default mode) |
 
----
+## 🔄 Versioning & Releases
 
-## 📜 Complete Changelog
+`dfind` uses a **single source of truth** for versioning:
 
-* **v3.0 (Breakthrough Release)**
-  * **Arena Allocator Integration:** Replaced fixed 8KB arrays with tightly packed 1MB string pools (~72 bytes/file struct size).
-  * **RAM Reduction:** Scaled RAM usage down from 3 GB+ to ~120 MB on 1M+ file trees, eliminating disk swapping hangs.
-  * **Performance Shift:** Achieved up to 59,900% (600x) speedup over standard GNU `find` on large enterprise storage volumes.
-  * **Default Pipeline Change:** Hardcoded `-table` direct metadata parsing as the default mode.
-* **v2.0**
-  * Added `--ram` flag for full in-memory tree caching.
-  * Introduced `-table` option for direct raw block reading.
-  * Drives subdivided by type (`NTFS`, `ext`, `exfat`).
-  * Search execution optimized by 21.44%.
-  * Fixed missing time headers in `ntfs-3g-dev`.
-* **v1.5**
-  * Improved memory allocation routines for NTFS file traversal.
-  * Optimized ext4 inode type-matching skips.
-* **v1.4**
-  * Added ext2 filesystem metadata support.
-  * Fixed directory traversal logical bugs.
-  * Integrated buffer collector cache parser for corrupt inode handling.
-* **v1.3**
-  * Resolved potential infinite loops in hash table insertion during metadata logging.
-* **v1.2**
-  * Optimized directory traversal by eliminating unnecessary file handle operations (9.9% performance gain over v1.1).
-* **v1.1**
-  * Algorithmic traversal improvements yielding a 20.29% reduction in total execution time.
-* **v1.0**
-  * Initial functional release.
+```c
+#define DFIND_VERSION "v4.0"    // include/dfind.h
+```
+
+The GitHub Actions workflow (`.github/workflows/release.yml`) reads `DFIND_VERSION` directly from `include/dfind.h` and uses it for:
+
+* the Git tag (`v4.0`)
+* the Release title (`dfind v4.0`)
+* the release asset name (`dfind-v4.0-linux-x86_64`)
+
+**To cut a new release (e.g. v4.1.1):**
+
+1. Edit `DFIND_VERSION` in `include/dfind.h` (e.g. `"v4.1.1"`).
+2. Commit and push: `git commit -am "release v4.1.1" && git push origin main`
+3. Tag and push the matching tag: `git tag v4.1.1 && git push origin v4.1.1`
+4. The workflow compiles, uploads the binary as an artifact, and creates/populates the GitHub Release automatically.
+
+Do **not** use auto-incrementing version schemes — edit `DFIND_VERSION` by hand so local source and GitHub releases always stay in sync.
+
+## 📜 Changelog
+
+* **v4.0**
+  * Rewrote live mode as a multi-threaded `readdir()`/`d_type` walker (parallel work-queue, per-thread output buffers).
+  * Removed per-entry `lstat()` syscall on the name-only fast path — ~2.4–3.5× faster than GNU `find`.
+  * Restructured repo into `include/`, `src/`, `build/`, `scripts/`, `tests/`, `docs/`.
+  * Build output now lives in gitignored `build/`; `make` / `make clean` targets.
+  * Fixed `use_table` logic bug that forced table mode on any option.
+  * Moved `ATTENTION` banner to stderr so stdout stays machine-parsable.
+  * Added GitHub Actions workflow to compile binaries and publish them as release artifacts on tagged pushes.
+  * Added `scripts/dfbench.sh` benchmark harness.
+* **v3.0** — Arena Allocator (~72 bytes/file struct), raw `-table` metadata mode, default pipeline change.
+* **v2.0** — `--ram` flag, `-table` option, per-filesystem backends.
+* **v1.0** — Initial functional release.

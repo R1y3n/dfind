@@ -15,7 +15,7 @@
 #define PATH_MAX 4096
 #endif
 
-#define DFIND_VERSION "v3.0-modular"
+#define DFIND_VERSION "v4.0"
 
 enum dfind_num_cmp { DF_CMP_EQ, DF_CMP_GT, DF_CMP_LT };
 

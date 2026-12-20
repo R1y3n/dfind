@@ -1,0 +1,89 @@
+name: Build & Release dfind
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libext2fs-dev libntfs-3g-dev
+
+      - name: Extract DFIND_VERSION from source
+        id: version
+        run: |
+          # Single source of truth: include/dfind.h
+          VERSION=$(grep '#define DFIND_VERSION' include/dfind.h | sed 's/.*"\(.*\)".*/\1/')
+          if [ -z "$VERSION" ]; then
+            echo "error: DFIND_VERSION not found in include/dfind.h" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "::notice::dfind source version: $VERSION"
+
+      - name: Verify git tag matches DFIND_VERSION
+        env:
+          GIT_REF: ${{ github.ref }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          TAG="${GIT_REF#refs/tags/}"
+          # Normalise: strip leading 'v' from both sides for comparison
+          TAG_N="${TAG#v}"
+          VER_N="${VERSION#v}"
+          if [ "$TAG_N" != "$VER_N" ]; then
+            echo "error: git tag '$TAG' does not match DFIND_VERSION '$VERSION' in include/dfind.h" >&2
+            exit 1
+          fi
+          echo "::notice::tag '$TAG' matches DFIND_VERSION '$VERSION'"
+
+      - name: Build dfind
+        run: make
+
+      - name: Stage release binary
+        run: |
+          VERSION=${{ steps.version.outputs.version }}
+          cp build/dfind "dfind-${VERSION}-linux-x86_64"
+          ls -la "dfind-${VERSION}-linux-x86_64"
+
+      - name: Upload binary as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfind-binary
+          path: dfind-*-linux-x86_64
+          retention-days: 90
+
+      - name: Create / update GitHub Release and upload binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=${{ steps.version.outputs.version }}
+          TAG="${GITHUB_REF#refs/tags/}"
+          ASSET="dfind-${VERSION}-linux-x86_64"
+
+          # Create the release if it does not exist yet
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "dfind $VERSION" \
+              --notes "dfind $VERSION release.
+
+See README.md for build and usage instructions.
+
+Compiled from tag $TAG (DFIND_VERSION=$VERSION in include/dfind.h)." \
+              --latest
+          fi
+
+          # Upload (or replace) the binary asset
+          gh release upload "$TAG" "$ASSET" --clobber
+
+          echo "::notice::Release $TAG published with asset $ASSET"

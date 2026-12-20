@@ -1,11 +1,29 @@
-CC = gcc
-CFLAGS = -O2 -Wall
-LIBS = -lext2fs -lcom_err -lntfs-3g
+CC      = gcc
+CFLAGS  = -O2 -Wall -Wextra -I include
+LIBS    = -lext2fs -lcom_err -lntfs-3g -lpthread
 
-all: dfind
+SRCDIR   = src
+INCDIR   = include
+BUILDDIR = build
+TARGET   = $(BUILDDIR)/dfind
 
-dfind: main.c util.c live.c fs_ext.c fs_ntfs.c dfind.h
-	$(CC) $(CFLAGS) -o dfind main.c util.c live.c fs_ext.c fs_ntfs.c $(LIBS)
+SRCS = $(SRCDIR)/main.c \
+       $(SRCDIR)/util.c \
+       $(SRCDIR)/live.c \
+       $(SRCDIR)/fs_ext.c \
+       $(SRCDIR)/fs_ntfs.c
+
+HEADERS = $(INCDIR)/dfind.h
+
+.PHONY: all clean
+
+all: $(TARGET)
+
+$(TARGET): $(SRCS) $(HEADERS) | $(BUILDDIR)
+	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LIBS)
+
+$(BUILDDIR):
+	mkdir -p $(BUILDDIR)
 
 clean:
-	rm -f dfind
+	rm -rf $(BUILDDIR)

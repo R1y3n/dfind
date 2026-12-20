@@ -107,7 +107,7 @@ static int run_live_modes (const struct dfind_filters *f) {
 }
 
 int main (int argc, char *argv[]) {
-printf("ATTENTION: this program runs by using -table argument and will be added as default search mechanism in future versions(>3.0)\n");
+  fprintf(stderr, "ATTENTION: this program runs by using -table argument and will be added as default search mechanism in future versions(>3.0)\n");
   struct dfind_filters filt; memset (&filt, 0, sizeof (filt));
   filt.maxdepth = -1; filt.mindepth = -1; filt.format = DF_FMT_TEXT;
   if (argc < 2) { usage (argv[0]); return 2; }
@@ -116,7 +116,6 @@ printf("ATTENTION: this program runs by using -table argument and will be added 
   filt.target = argv[1];
   for (int i = 2; i < argc; i++) {
     const char *a = argv[i];
-	filt.use_table = 1;
     if (!strcmp (a, "-table")) filt.use_table = 1;
     else if (!strcmp (a, "--dev")) filt.dev = require_arg (&i, argc, argv, a);
     else if (!strcmp (a, "--cache")) filt.cache_path = require_arg (&i, argc, argv, a);
