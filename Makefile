@@ -1,29 +1,26 @@
-CC      = gcc
-CFLAGS  = -O2 -Wall -Wextra -I include
-LIBS    = -lext2fs -lcom_err -lntfs-3g -lpthread
+CC      ?= gcc
+CFLAGS  ?= -O2
+CFLAGS  += -std=gnu11 -Wall -Wextra -Iinclude -pthread
+LDFLAGS += -pthread
 
-SRCDIR   = src
-INCDIR   = include
-BUILDDIR = build
-TARGET   = $(BUILDDIR)/dfind
+SRCS = $(wildcard src/*.c)
+OBJS = $(SRCS:src/%.c=build/%.o)
+TARGET = build/dfind
 
-SRCS = $(SRCDIR)/main.c \
-       $(SRCDIR)/util.c \
-       $(SRCDIR)/live.c \
-       $(SRCDIR)/fs_ext.c \
-       $(SRCDIR)/fs_ntfs.c
-
-HEADERS = $(INCDIR)/dfind.h
-
-.PHONY: all clean
-
+.PHONY: all clean test
 all: $(TARGET)
 
-$(TARGET): $(SRCS) $(HEADERS) | $(BUILDDIR)
-	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LIBS)
+$(TARGET): $(OBJS)
+	$(CC) $(LDFLAGS) -o $@ $(OBJS)
 
-$(BUILDDIR):
-	mkdir -p $(BUILDDIR)
+build/%.o: src/%.c include/dfind.h | build
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+build:
+	mkdir -p build
+
+test: $(TARGET)
+	sh tests/run.sh
 
 clean:
-	rm -rf $(BUILDDIR)
+	rm -rf build
